@@ -49,19 +49,25 @@ export async function verificaFattureChatFic() {
     let pdf;
     try{
       pdf=await leggiDocumentoAmministrativoPdf(bytes,'',true);
-      if(pdf.tipo!=='fattura'){await rpcFic('fic_esito_controllo_pdf',{p_sessione:sessione,p_messaggio:m.id,p_esito:'non_fattura'});continue;}
       m.sha256_pdf=createHash('sha256').update(bytes).digest('hex');
     }catch{
       await rpcFic('fic_esito_controllo_pdf',{p_sessione:sessione,p_messaggio:m.id,p_esito:'non_riconosciuto'});
-      if(/fattura/i.test(decodeURIComponent(url)))await rpcFic('fic_segnala_fattura_chat',{p_sessione:sessione,p_messaggio:m.id});
+      if(/fattura|pro.?forma/i.test(decodeURIComponent(url)))await rpcFic('fic_segnala_fattura_chat',{p_sessione:sessione,p_messaggio:m.id});
       continue;
     }
     try{
-      const r=await clientFic().cerca({tipo:'invoice',dal:pdf.data,al:pdf.data,cerca:''});
+      const tipo = pdf.tipo === 'proforma' ? 'proforma' : 'invoice';
+      const r=await clientFic().cerca({tipo,dal:pdf.data,al:pdf.data,cerca:''});
       const trovate=r.documenti.filter(d=>fatturaCorrisponde(pdf,d));
       if(!r.completo||trovate.length!==1)throw new Error('Fattura non univoca');
-      await rpcFic('fic_registra_fattura_chat',{p_sessione:sessione,p_messaggio:m.id,p_pdf:{...pdf,sha256_pdf:m.sha256_pdf},p_fic:trovate[0]});
-      await rpcFic('fic_esito_controllo_pdf',{p_sessione:sessione,p_messaggio:m.id,p_esito:'fatturata'});
+      const documento = trovate[0];
+      const usaVerificaDocumento = pdf.tipo === 'proforma' || pdf.numero !== documento.numero;
+      await rpcFic(usaVerificaDocumento ? 'fic_registra_documento_chat' : 'fic_registra_fattura_chat',
+        {p_sessione:sessione,p_messaggio:m.id,p_pdf:{...pdf,sha256_pdf:m.sha256_pdf},p_fic:documento});
+      // Il registro documenti esclude già una proforma verificata dalla coda.
+      if (pdf.tipo === 'fattura') {
+        await rpcFic('fic_esito_controllo_pdf',{p_sessione:sessione,p_messaggio:m.id,p_esito:'fatturata'});
+      }
     }catch{
       await rpcFic('fic_segnala_fattura_chat',{p_sessione:sessione,p_messaggio:m.id}).catch(()=>{});
     }
