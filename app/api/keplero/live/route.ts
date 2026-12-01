@@ -399,6 +399,7 @@ export async function POST(request: NextRequest) {
 
     const whatsapp = testo(primo(body, "channel", "canale")).toLowerCase() === "whatsapp";
     const soloNonTecnici = whatsapp && soloDatiNonTecnici(body);
+    const documentoAmministrativo = soloNonTecnici && soloDatiNonTecnici(body, true);
     const candidati = soloNonTecnici ? [] : codiciOriginali.filter(codice => !targa || normalizzaCodice(codice) !== targa);
     const sessioneOriginale = request.headers.get("x-keplero-sessionid")?.trim() ?? "";
     let riscontro: unknown = whatsapp ? [] : candidati;
@@ -563,14 +564,14 @@ export async function POST(request: NextRequest) {
     const completezza: InputCompletezzaCommerciale = {
       targa,
       numeroCodici: codici.length,
-      numeroAllegati: allegati.length,
-      numeroDescrizioniAllegati: allegatiNormalizzati.descrizioni.length,
+      numeroAllegati: soloNonTecnici ? 0 : allegati.length,
+      numeroDescrizioniAllegati: soloNonTecnici ? 0 : allegatiNormalizzati.descrizioni.length,
       descrizioneGuasto,
       spieAccese,
       numeroDtc: dtc.length,
       diagnosiSenzaErrori,
     };
-    if (tipoFlusso === "commerciale" && !contattoOperativo?.bloccaAutomazioniCommerciali
+    if (tipoFlusso === "commerciale" && !soloNonTecnici && !contattoOperativo?.bloccaAutomazioniCommerciali
       && testo(primo(body, "channel", "canale")).toLowerCase() === "whatsapp"
       && !bool(primo(body, "is_group", "gruppo")) && uuidValido(sessioneOriginale)
       && conversationId === sessioneOriginale && richiedeVerificaFotoPedale(completezza, corpoConCodici)) {
@@ -741,6 +742,16 @@ export async function POST(request: NextRequest) {
     ) as Record<string, unknown>;
 
     if (instradamento.richiedi_targa === true) {
+      // Il router ha già conservato l'evento. Un documento amministrativo non
+      // deve aprire una seconda richiesta tecnica per un veicolo senza targa.
+      if (documentoAmministrativo && instradamento.ricezione_registrata === true
+        && uuidValido(testo(instradamento.pratica_precedente_id))) {
+        return NextResponse.json({
+          ok: true, registrazione: { ricevuta: true, ordine_registrato: false },
+          message: "Documento ricevuto nella conversazione. Non richiedere la targa o altri dati tecnici per questa comunicazione amministrativa.",
+          action_required: null, risposta_suggerita: null, external_key: baseKey,
+        });
+      }
       const conservazione = await fetch(`${url}/rest/v1/rpc/conserva_richiesta_senza_pratica_k`, {
         method: "POST",
         headers: { apikey: secretKey, Authorization: `Bearer ${secretKey}`, "Content-Type": "application/json" },
@@ -1393,7 +1404,7 @@ export async function POST(request: NextRequest) {
       const richiesta = richiestaDatiAmministrativi as {necessaria?:boolean; messaggio?:string; campi?:string[]} | null;
       const dati = richiesta?.necessaria === true
         ? prepareFiscalRequest(richiesta.messaggio ?? null, campiPerRichiestaFiscale(contestoCliente, richiesta.campi))
-        : prepareTechnicalRequest(decisione.completezza.datiMancanti);
+        : documentoAmministrativo ? null : prepareTechnicalRequest(decisione.completezza.datiMancanti);
       if (dati) {
         try {
           const proposta = await rpcOriginaliK<boolean>("followup_dati_proponi", {

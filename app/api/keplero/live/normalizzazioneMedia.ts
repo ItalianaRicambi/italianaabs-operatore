@@ -92,11 +92,12 @@ function separaLetture(testo: string) {
   }));
 }
 
-export function soloDatiNonTecnici(body: Body) {
+export function soloDatiNonTecnici(body: Body, esclusivamenteAmministrativi = false) {
   const segmenti = CAMPI_TESTO_OCR.flatMap(campo => valoriScalari(body[campo]).flatMap(separaLetture));
   const ultimo = testo(body.ultimo_messaggio_cliente ?? body.messaggio_cliente ?? body.messaggio);
   if (segmenti.some(s => s.tipo === "COMPONENTE") || /\b(etichetta|centralina|componente|codice (abs|bosch|ate|oe|ricambio))\b/i.test(ultimo)) return false;
-  return (segmenti.length > 0 && segmenti.every(s => s.tipo !== "")) ||
+  return (segmenti.length > 0 && segmenti.every(s => s.tipo !== "" &&
+    (!esclusivamenteAmministrativi || ["CONTABILE","DOCUMENTO_COMMERCIALE","ANAGRAFICA","TIMBRO"].includes(s.tipo)))) ||
     /\b(contabile|bonifico|ordine di pagamento|codice (univoco|destinatario)|dati (anagrafici|fiscali)|partita iva|timbro)\b/i.test(ultimo);
 }
 
