@@ -4,12 +4,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { risolviTracking, selezionaPratica, trackingIncerto, type PraticaTracking } from "../../../lib/trackingWhatsApp";
 import { leggiTrackingOrdineShopify } from "../../../lib/shopifySyncServer";
+import { riconosciNuovaPratica } from "./riconoscimentoNuovaPratica";
 import { leggiIdConversazioneKeplero } from "./identitaConversazione";
 
 import {
   estraiCodiciIdentificativi,
   normalizzaAllegati,
   normalizzaCodice,
+  payloadConCodiciRiscontrati,
+  separaCodiciRiscontrati,
+  soloDatiNonTecnici,
   statoLetturaImmagini,
 } from "./normalizzazioneMedia";
 import {
@@ -393,17 +397,27 @@ export async function POST(request: NextRequest) {
       [targa, ...dtc]
     );
 
-    const codici = codiciOriginali
-      .filter(
-        (codice) =>
-          !targa ||
-          normalizzaCodice(codice) !== targa
-      )
-      .map((codice) => ({
-        codice,
-        fonte: "keplero_live",
-        verificato: false,
-      }));
+    const whatsapp = testo(primo(body, "channel", "canale")).toLowerCase() === "whatsapp";
+    const soloNonTecnici = whatsapp && soloDatiNonTecnici(body);
+    const candidati = soloNonTecnici ? [] : codiciOriginali.filter(codice => !targa || normalizzaCodice(codice) !== targa);
+    const sessioneOriginale = request.headers.get("x-keplero-sessionid")?.trim() ?? "";
+    let riscontro: unknown = whatsapp ? [] : candidati;
+    const verificaOriginali = whatsapp && Boolean(targa) && uuidValido(sessioneOriginale)
+      && conversationId === sessioneOriginale && !bool(primo(body, "is_group", "gruppo"))
+      && !riconosciNuovaPratica(body).richiesta;
+    if (verificaOriginali && candidati.length > 0) {
+      try {
+        riscontro = await rpcOriginaliK<string[]>("codici_componente_riscontrati_k", {
+          p_sessione: sessioneOriginale, p_targa: targa,
+          p_candidati: candidati, p_messaggio: testo(primo(body, "ultimo_messaggio_cliente", "messaggio_cliente", "messaggio")),
+        });
+      } catch {
+        console.warn("keplero_riscontro_codici_non_disponibile");
+      }
+    }
+    const { riscontrati, daVerificare } = separaCodiciRiscontrati(candidati, riscontro);
+    const corpoConCodici = whatsapp ? payloadConCodiciRiscontrati(body, riscontrati, daVerificare) : body;
+    const codici = riscontrati.map(codice => ({ codice, fonte: "keplero_live", verificato: false }));
 
     /*
      * ============================================================
@@ -556,11 +570,10 @@ export async function POST(request: NextRequest) {
       numeroDtc: dtc.length,
       diagnosiSenzaErrori,
     };
-    const sessioneOriginale = request.headers.get("x-keplero-sessionid")?.trim() ?? "";
     if (tipoFlusso === "commerciale" && !contattoOperativo?.bloccaAutomazioniCommerciali
       && testo(primo(body, "channel", "canale")).toLowerCase() === "whatsapp"
       && !bool(primo(body, "is_group", "gruppo")) && uuidValido(sessioneOriginale)
-      && conversationId === sessioneOriginale && richiedeVerificaFotoPedale(completezza, body)) {
+      && conversationId === sessioneOriginale && richiedeVerificaFotoPedale(completezza, corpoConCodici)) {
       try {
         completezza.fotoComponenteVerificata = await rpcOriginaliK<boolean>(
           "foto_componente_episodio_k",
@@ -570,7 +583,7 @@ export async function POST(request: NextRequest) {
         console.warn("keplero_verifica_foto_componente_non_disponibile");
       }
     }
-    const decisione = decidiEventoKeplero({ ...body, descrizione_guasto: descrizioneGuasto }, completezza, contattoOperativo);
+    const decisione = decidiEventoKeplero({ ...corpoConCodici, descrizione_guasto: descrizioneGuasto }, completezza, contattoOperativo);
 
     let riconoscimentoOrdine = decisione.ordine;
 
@@ -613,16 +626,17 @@ export async function POST(request: NextRequest) {
           : `Dati mancanti: ${decisione.completezza.datiMancanti.join(", ")}.`;
     }
 
-    const statoImmagini = statoLetturaImmagini(
+    const statoImmagini = soloNonTecnici ? "documento_non_tecnico" : statoLetturaImmagini(
       codici.length,
       allegati.length,
-      allegatiNormalizzati.descrizioni.length
+      allegatiNormalizzati.descrizioni.length,
+      daVerificare.length
     );
 
     const riconoscimentoNuovaPratica = decisione.nuovaPratica;
 
     const payloadNormalizzato = {
-      ...body,
+      ...corpoConCodici,
       targa,
       spie_accese: spieAccese,
       diagnosi_presente: diagnosiPresente,
@@ -645,6 +659,7 @@ export async function POST(request: NextRequest) {
       decisione_sistema: {
         versione_regole: decisione.versioneRegole,
         completezza: decisione.completezza,
+        ...(verificaOriginali && daVerificare.length > 0 ? { verifica_codici_originali: "v1" } : {}),
         ...(completezza.fotoComponenteVerificata ? { foto_componente_originale_verificata: true } : {}),
         ordine: decisione.ordine,
         nuova_pratica: decisione.nuovaPratica,
@@ -1400,12 +1415,15 @@ export async function POST(request: NextRequest) {
           numeroProgrammaScambioConcluso(riconoscimentoOrdine.messaggio) ?? numeroProgrammaScambioConcluso(testo(scelta?.evidenza)),
           scelta, contestoCliente, richiestaDatiAmministrativi)
       : "";
+    const indicazioneCodici = daVerificare.length > 0
+      ? " Le letture dei codici prive di riscontro sono da verificare. Non attribuirle al componente e non ripeterle come codici acquisiti."
+      : "";
     return NextResponse.json({
       ok: true,
 
-      message: registrazione.istruzione + istruzioneFlusso + istruzioneRitiro + istruzioneAssistenza + istruzioneClienteOrdine + istruzioneIdentitaScambio + istruzioneFollowup,
+      message: registrazione.istruzione + indicazioneCodici + istruzioneFlusso + istruzioneRitiro + istruzioneAssistenza + istruzioneClienteOrdine + istruzioneIdentitaScambio + istruzioneFollowup,
       registrazione,
-      indicazioni_dati: messaggioRaccoltaKeplero(contestoCliente, richiestaDatiAmministrativi, statoImmagini) + istruzioneIdentitaScambio + istruzioneFollowup,
+      indicazioni_dati: messaggioRaccoltaKeplero(contestoCliente, richiestaDatiAmministrativi, statoImmagini) + indicazioneCodici + istruzioneIdentitaScambio + istruzioneFollowup,
 
       contesto_offerta: contestoOfferta,
       contesto_ritiro: contestoRientro,
@@ -1449,10 +1467,12 @@ export async function POST(request: NextRequest) {
         sincronizzazioneAllegati,
 
       codici_esclusi_perche_targa:
-        codiciOriginali.length - codici.length,
+        codiciOriginali.filter(codice => targa && normalizzaCodice(codice) === targa).length,
 
       lettura_immagini: {
         stato: statoImmagini,
+        codici_riscontrati: riscontrati,
+        numero_codici_da_verificare: daVerificare.length,
         file_ricevuti: allegati.length,
         descrizioni_senza_file:
           allegatiNormalizzati.descrizioni.length,
@@ -1461,12 +1481,13 @@ export async function POST(request: NextRequest) {
       action_required:
         statoImmagini === "file_non_trasmessi_da_keplero"
           ? "riprova_lettura_immagini_o_inoltra_a_operatore"
-          : statoImmagini === "file_ricevuti_senza_codici"
+          : statoImmagini === "file_ricevuti_senza_codici" || daVerificare.length > 0
             ? "verifica_immagini_operatore"
             : null,
 
-      risposta_suggerita:
-        statoImmagini === "file_non_trasmessi_da_keplero" ||
+      risposta_suggerita: daVerificare.length > 0
+        ? "Per identificare con certezza il componente resta da verificare la lettura dei codici."
+        : statoImmagini === "file_non_trasmessi_da_keplero" ||
         statoImmagini === "file_ricevuti_senza_codici"
           ? "Grazie, ho ricevuto le immagini. Le inoltro a un operatore per la verifica dei codici, senza chiederle di inviarle nuovamente."
           : null,

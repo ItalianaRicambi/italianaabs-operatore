@@ -81,6 +81,25 @@ function estraiCodiciDaTesto(value: string) {
     .filter((item) => normalizzaCodice(item).length >= 7);
 }
 
+// Una lettura può contenere più fotografie; separare ciascuna descrizione
+// prima di estrarre qualsiasi sequenza alfanumerica.
+function separaLetture(testo: string) {
+  const etichette = [...testo.matchAll(/\b(COMPONENTE|CONTABILE|DOCUMENTO_COMMERCIALE|ANAGRAFICA|TIMBRO|DIAGNOSI|TARGA|ALTRO)\|/gi)];
+  if (etichette.length === 0) return [{ tipo: "", testo }];
+  return etichette.map((etichetta, i) => ({
+    tipo: etichetta[1].toUpperCase(),
+    testo: testo.slice(etichetta.index, etichette[i + 1]?.index ?? testo.length).replace(/\]\s*\[User shared[^\[]*$/i, "]"),
+  }));
+}
+
+export function soloDatiNonTecnici(body: Body) {
+  const segmenti = CAMPI_TESTO_OCR.flatMap(campo => valoriScalari(body[campo]).flatMap(separaLetture));
+  const ultimo = testo(body.ultimo_messaggio_cliente ?? body.messaggio_cliente ?? body.messaggio);
+  if (segmenti.some(s => s.tipo === "COMPONENTE") || /\b(etichetta|centralina|componente|codice (abs|bosch|ate|oe|ricambio))\b/i.test(ultimo)) return false;
+  return (segmenti.length > 0 && segmenti.every(s => s.tipo !== "")) ||
+    /\b(contabile|bonifico|ordine di pagamento|codice (univoco|destinatario)|dati (anagrafici|fiscali)|partita iva|timbro)\b/i.test(ultimo);
+}
+
 export function estraiCodiciIdentificativi(
   body: Body,
   esclusioni: string[] = []
@@ -89,9 +108,15 @@ export function estraiCodiciIdentificativi(
     listaValori(body[key])
   );
 
-  const estrattiOcr = CAMPI_TESTO_OCR.flatMap((key) =>
-    valoriScalari(body[key]).flatMap(estraiCodiciDaTesto)
-  );
+  const letture = CAMPI_TESTO_OCR.flatMap(key => valoriScalari(body[key]).flatMap(separaLetture));
+  const nonTecniche = letture.filter(l => l.tipo && l.tipo !== "COMPONENTE").map(l => normalizzaCodice(l.testo));
+  const estrattiOcr = letture.flatMap(lettura => {
+      if (!lettura.tipo) return estraiCodiciDaTesto(lettura.testo);
+      if (lettura.tipo !== "COMPONENTE") return [];
+      return lettura.testo.slice("COMPONENTE|".length).split(/[;|,\]\n]+/)
+        .map(valore => valore.trim()).filter(valore => /^[a-z\d][a-z\d .\/-]{3,41}$/i.test(valore) && /\d/.test(valore));
+  });
+  const ocrTecnici = new Set(estrattiOcr.map(normalizzaCodice));
 
   const esclusi = new Set(
     esclusioni.map(normalizzaCodice).filter(Boolean)
@@ -104,6 +129,7 @@ export function estraiCodiciIdentificativi(
     if (
       normalizzato.length < 4 ||
       esclusi.has(normalizzato) ||
+      (!ocrTecnici.has(normalizzato) && nonTecniche.some(testo => testo.includes(normalizzato))) ||
       visti.has(normalizzato)
     ) {
       return false;
@@ -112,6 +138,35 @@ export function estraiCodiciIdentificativi(
     visti.add(normalizzato);
     return true;
   });
+}
+
+// Il webhook può ricopiare una lettura OCR anche in un campo strutturato.
+// Per WhatsApp l'identificazione utilizza soltanto i candidati riscontrati dal server.
+export function separaCodiciRiscontrati(candidati: string[], riscontro: unknown) {
+  const presenti = new Set(Array.isArray(riscontro) ? riscontro.filter(c => typeof c === "string") : []);
+  return {
+    riscontrati: candidati.filter(c => presenti.has(c)),
+    daVerificare: candidati.filter(c => !presenti.has(c)),
+  };
+}
+
+export function payloadConCodiciRiscontrati(body: Body, riscontrati: string[], daVerificare: string[]): Body {
+  const payload = { ...body };
+  for (const campo of [...CAMPI_CODICI_ESPLICITI, "codici_identificativi_estratti"]) delete payload[campo];
+  const lettureOriginali: Body = {};
+  for (const campo of CAMPI_TESTO_OCR) {
+    if (!(campo in body)) continue;
+    const segmenti = valoriScalari(body[campo]).flatMap(separaLetture);
+    const nonTecnici = segmenti.filter(s => s.tipo && s.tipo !== "COMPONENTE");
+    if (nonTecnici.length === segmenti.length) continue;
+    lettureOriginali[campo] = body[campo];
+    if (nonTecnici.length > 0) payload[campo] = nonTecnici.map(s => s.testo);
+    else delete payload[campo];
+  }
+  if (Object.keys(lettureOriginali).length > 0) payload.letture_ocr_originali = lettureOriginali;
+  payload.codici_identificativi = riscontrati;
+  payload.codici_riferiti_da_verificare = daVerificare;
+  return payload;
 }
 
 function estraiUrl(value: string) {
@@ -146,8 +201,10 @@ export function normalizzaAllegati(value: unknown) {
 export function statoLetturaImmagini(
   numeroCodici: number,
   numeroUrl: number,
-  numeroDescrizioni: number
+  numeroDescrizioni: number,
+  numeroCodiciDaVerificare = 0
 ) {
+  if (numeroCodiciDaVerificare > 0) return "codici_ocr_da_verificare";
   if (numeroCodici > 0) return "codici_acquisiti";
   if (numeroUrl > 0) return "file_ricevuti_senza_codici";
   if (numeroDescrizioni > 0) return "file_non_trasmessi_da_keplero";
