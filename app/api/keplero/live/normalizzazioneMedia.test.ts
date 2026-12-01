@@ -4,6 +4,9 @@ import test from "node:test";
 import {
   estraiCodiciIdentificativi,
   normalizzaAllegati,
+  payloadConCodiciRiscontrati,
+  separaCodiciRiscontrati,
+  soloDatiNonTecnici,
   statoLetturaImmagini,
 } from "./normalizzazioneMedia.ts";
 
@@ -85,4 +88,57 @@ test("riconosce il payload anomalo del caso 1K0907379AT", () => {
     ),
     "file_non_trasmessi_da_keplero"
   );
+});
+
+test("il solo OCR, anche se duplicato in un campo strutturato, non identifica il ricambio", () => {
+  const origine = {
+    codici: ["9911200356"], testo_immagini: "OE 99.112-0035.6", part_number: "9911200356",
+    codici_identificativi_estratti: ["falso"], codici_riferiti_da_verificare: [],
+    descrizione_guasto: "Il modulo ABS non comunica",
+  };
+  const candidati = estraiCodiciIdentificativi(origine);
+  const { riscontrati, daVerificare } = separaCodiciRiscontrati(candidati, []);
+  const payload = payloadConCodiciRiscontrati(origine, riscontrati, daVerificare);
+  assert.deepEqual(estraiCodiciIdentificativi(payload), []);
+  assert.deepEqual(payload.codici_riferiti_da_verificare, candidati);
+  assert.equal(payload.descrizione_guasto, origine.descrizione_guasto);
+  assert.deepEqual(origine.codici, ["9911200356"]);
+  assert.equal(statoLetturaImmagini(0, 0, 0, daVerificare.length), "codici_ocr_da_verificare");
+});
+
+test("accetta soltanto l'intersezione esatta col riscontro dell'episodio e segnala le letture residue", () => {
+  const candidati = ["9911200356", "99111200356"];
+  const { riscontrati, daVerificare } = separaCodiciRiscontrati(candidati, [...candidati.slice(0, 1), "estraneo"]);
+  assert.deepEqual(riscontrati, ["9911200356"]);
+  assert.deepEqual(daVerificare, ["99111200356"]);
+  assert.equal(statoLetturaImmagini(1, 0, 0, 1), "codici_ocr_da_verificare");
+  assert.equal(statoLetturaImmagini(1, 0, 0), "codici_acquisiti");
+  assert.deepEqual(separaCodiciRiscontrati(candidati, { ok: true }).riscontrati, []);
+});
+
+test("la lettura di un documento bancario o fiscale mantiene origine e campi senza produrre codici tecnici", () => {
+  for (const tipo of ["CONTABILE","DOCUMENTO_COMMERCIALE","ANAGRAFICA","TIMBRO","DIAGNOSI","TARGA","ALTRO"]) {
+    const lettura = `[User shared an image, following an automatic description of the image: ${tipo}|CODICE:TESTABC123|ALTRO:IT00A0000000000000000000000]`;
+    const body = { lettura_immagini: lettura, codici_identificativi: ["TESTABC123"], dati_fiscali_testo: "Dati comunicati" };
+    assert.deepEqual(estraiCodiciIdentificativi(body), []);
+    assert.equal(soloDatiNonTecnici(body), true);
+    const payload = payloadConCodiciRiscontrati(body, [], []);
+    assert.equal(payload.lettura_immagini, lettura);
+    assert.equal(payload.dati_fiscali_testo, "Dati comunicati");
+  }
+  assert.equal(soloDatiNonTecnici({ ultimo_messaggio_cliente: "La contabile" }), true);
+});
+
+test("in un lotto misto vengono proposti soltanto i valori della foto del componente", () => {
+  const fiscale = "[User shared an image, following an automatic description of the image: ANAGRAFICA|SDI:TEST1AB]";
+  const tecnico = "[User shared an image, following an automatic description of the image: COMPONENTE|9911200356;10.1222-0333.5]";
+  for (const lettura of [[fiscale,tecnico], fiscale+" "+tecnico]) {
+    const body = { testo_immagini: lettura, codici_identificativi: ["TEST1AB", "9911200356"] };
+    assert.equal(soloDatiNonTecnici(body), false);
+    assert.deepEqual(estraiCodiciIdentificativi(body), ["9911200356","10.1222-0333.5"]);
+    const payload = payloadConCodiciRiscontrati(body, [], ["9911200356","10.1222-0333.5"]);
+    assert.deepEqual(estraiCodiciIdentificativi(payload), []);
+    assert.match(JSON.stringify(payload.testo_immagini), /ANAGRAFICA/);
+    assert.deepEqual(payload.letture_ocr_originali, { testo_immagini: lettura });
+  }
 });
