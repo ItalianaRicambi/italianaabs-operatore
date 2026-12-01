@@ -14,7 +14,9 @@ import {
 } from "./normalizzazioneMedia";
 import {
   decidiEventoKeplero,
+  richiedeVerificaFotoPedale,
   type ContattoOperativo,
+  type InputCompletezzaCommerciale,
 } from "./decisioneEvento";
 import { campiPerRichiestaFiscale, indicazioneIdentitaScambioNumerato, indicazioniAnagraficheKeplero, messaggioRaccoltaKeplero } from "./indicazioniRaccolta";
 import { numeroProgrammaScambioConcluso } from "./riconoscimentoOrdine";
@@ -336,6 +338,7 @@ export async function POST(request: NextRequest) {
      * ============================================================
      */
 
+    const ricevutoAt = new Date().toISOString();
     const body = (await request.json()) as Body;
 
     // Keplero supplies the authenticated session header. The customer's text and
@@ -543,24 +546,31 @@ export async function POST(request: NextRequest) {
         )
       ) || null;
 
-    const decisione = decidiEventoKeplero(
-      {
-        ...body,
-        descrizione_guasto: descrizioneGuasto,
-      },
-      {
-        targa,
-        numeroCodici: codici.length,
-        numeroAllegati: allegati.length,
-        numeroDescrizioniAllegati:
-          allegatiNormalizzati.descrizioni.length,
-        descrizioneGuasto,
-        spieAccese,
-        numeroDtc: dtc.length,
-        diagnosiSenzaErrori,
-      },
-      contattoOperativo
-    );
+    const completezza: InputCompletezzaCommerciale = {
+      targa,
+      numeroCodici: codici.length,
+      numeroAllegati: allegati.length,
+      numeroDescrizioniAllegati: allegatiNormalizzati.descrizioni.length,
+      descrizioneGuasto,
+      spieAccese,
+      numeroDtc: dtc.length,
+      diagnosiSenzaErrori,
+    };
+    const sessioneOriginale = request.headers.get("x-keplero-sessionid")?.trim() ?? "";
+    if (tipoFlusso === "commerciale" && !contattoOperativo?.bloccaAutomazioniCommerciali
+      && testo(primo(body, "channel", "canale")).toLowerCase() === "whatsapp"
+      && !bool(primo(body, "is_group", "gruppo")) && uuidValido(sessioneOriginale)
+      && conversationId === sessioneOriginale && richiedeVerificaFotoPedale(completezza, body)) {
+      try {
+        completezza.fotoComponenteVerificata = await rpcOriginaliK<boolean>(
+          "foto_componente_episodio_k",
+          { p_sessione: sessioneOriginale, p_targa: targa, p_evento_at: ricevutoAt }
+        ) === true;
+      } catch {
+        console.warn("keplero_verifica_foto_componente_non_disponibile");
+      }
+    }
+    const decisione = decidiEventoKeplero({ ...body, descrizione_guasto: descrizioneGuasto }, completezza, contattoOperativo);
 
     let riconoscimentoOrdine = decisione.ordine;
 
@@ -635,6 +645,7 @@ export async function POST(request: NextRequest) {
       decisione_sistema: {
         versione_regole: decisione.versioneRegole,
         completezza: decisione.completezza,
+        ...(completezza.fotoComponenteVerificata ? { foto_componente_originale_verificata: true } : {}),
         ordine: decisione.ordine,
         nuova_pratica: decisione.nuovaPratica,
         contatto_operativo: decisione.contattoOperativo,
