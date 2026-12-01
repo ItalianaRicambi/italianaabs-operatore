@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   decidiEventoKeplero,
+  richiedeVerificaFotoPedale,
   valutaCompletezzaCommerciale,
 } from "./decisioneEvento.ts";
 
@@ -104,4 +105,51 @@ test("un fornitore non genera preventivi o ordini cliente", () => {
   assert.equal(decisione.ordine.confermato, false);
   assert.equal(decisione.ordine.fonte, "nessuna");
   assert.equal(decisione.bloccoContattoOperativo, true);
+});
+
+const pedale = {
+  ...base, numeroCodici: 0, spieAccese: null,
+  descrizioneGuasto: "Durante la prova il pedale del freno tende occasionalmente a scendere.",
+};
+
+test("pedale freno con un codice componente esplicito o una foto verificata", () => {
+  const conCodice = { ...pedale, numeroCodici: 1 };
+  const identificazione = { codici_identificativi: ["ABC-12345"] };
+  assert.equal(decidiEventoKeplero(identificazione, conCodice).completezza.completa, true);
+  assert.equal(richiedeVerificaFotoPedale(conCodice, identificazione), false);
+
+  const conFoto = decidiEventoKeplero({}, { ...pedale, fotoComponenteVerificata: true });
+  assert.equal(conFoto.completezza.completa, true);
+  assert.equal(conFoto.completezza.identificazioneDaImmagine, true);
+  assert.equal(conFoto.ordine.confermato, false);
+});
+
+test("l'eccezione non accetta URL o descrizioni, OCR amministrativo o flag del chiamante", () => {
+  for (const input of [
+    { ...pedale, numeroAllegati: 1 },
+    { ...pedale, numeroDescrizioniAllegati: 1 },
+    { ...pedale, numeroCodici: 1 },
+  ]) {
+    const corpo = { allegati: ["https://example.invalid/timbro.jpg"], ocr_text: "PROFORMA-12345",
+      fotoComponenteVerificata: true, codici_identificativi: ["[non comunicato]"] };
+    assert.deepEqual(decidiEventoKeplero(corpo, input).completezza.datiMancanti, ["stato_spie"]);
+    assert.equal(richiedeVerificaFotoPedale(input, corpo), true);
+  }
+  assert.deepEqual(decidiEventoKeplero({}, pedale).completezza.datiMancanti, ["codice_o_immagine_componente", "stato_spie"]);
+  assert.equal(decidiEventoKeplero({ codici_identificativi: [base.targa] }, { ...pedale, numeroCodici: 1 }).completezza.completa, false);
+});
+
+test("pedale dubbio, negato o risolto resta in raccolta; spie accese richiedono il DTC", () => {
+  for (const descrizioneGuasto of [
+    "Il pedale del freno non scende", "Il pedale della frizione va a fondo", "Il pedale va a fondo?",
+    "Pedale a fondo e spia ABS", "Pedale a fondo, problema risolto", "Se il pedale scende", "Pedale a fondo, ora va bene",
+  ]) {
+    const input = { ...pedale, fotoComponenteVerificata: true, descrizioneGuasto };
+    assert.equal(decidiEventoKeplero({}, input).completezza.completa, false, descrizioneGuasto);
+    assert.equal(richiedeVerificaFotoPedale(input, {}), false);
+  }
+  assert.equal(decidiEventoKeplero({ ultimo_messaggio_cliente: "Adesso è risolto" },
+    { ...pedale, fotoComponenteVerificata: true }).completezza.completa, false);
+  assert.deepEqual(decidiEventoKeplero({}, { ...pedale, fotoComponenteVerificata: true, spieAccese: true })
+    .completezza.datiMancanti, ["dtc_con_spie_accese"]);
 });
