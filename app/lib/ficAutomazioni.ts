@@ -42,7 +42,14 @@ export function fatturaCorrisponde(pdf: DocumentoAmministrativo, fic: DocumentoF
   const vi = fiscale(fic.partitaIva), ci = fiscale(fic.codiceFiscale);
   const testo = [fic.oggetto,fic.note,...fic.righe.flatMap(r=>[r.nome,r.descrizione])].join('\n');
   const targhe = [...testo.matchAll(/\bTarga\s*:\s*([A-Z0-9]+)/gi)].map(m=>fiscale(m[1]));
-  return pdf.tipo === 'fattura' && fic.tipo === 'invoice' && fic.valuta === 'EUR' && pdf.numero.replace(/\s/g,'') === fic.numero.replace(/\s/g,'')
+  const tipoCorretto = pdf.tipo === 'fattura' ? fic.tipo === 'invoice' : pdf.tipo === 'proforma' && fic.tipo === 'proforma';
+  const senzaAnnoDocumento = (numero: string) => {
+    const n = numero.replace(/\s/g, '');
+    const suffisso = '/' + pdf.data.slice(0, 4);
+    return n.endsWith(suffisso) ? n.slice(0, -suffisso.length) : n;
+  };
+  return tipoCorretto && fic.valuta === 'EUR' && Boolean(pdf.numero.trim() && fic.numero.trim())
+    && senzaAnnoDocumento(pdf.numero) === senzaAnnoDocumento(fic.numero)
     && pdf.data === fic.data && fic.importo != null && Math.abs(pdf.importo - fic.importo) < 0.005
     && !((iva && vi && iva !== vi) || (cf && ci && cf !== ci)) && Boolean((iva && iva === vi) || (cf && cf === ci))
     && new Set(targhe).size === 1 && targhe[0] === pdf.targa;
