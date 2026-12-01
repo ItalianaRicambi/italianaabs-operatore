@@ -49,3 +49,14 @@ test('avviso persistente: pronto, mancanti, ambiguità, blocchi e chiusura alla 
  assert.equal(avvisoOrdine({...p,tipo_flusso:'assistenza'}),null);
  assert.equal(avvisoOrdine({...p,stato_commerciale:'preventivo_inviato'}),null);
 });
+
+test('numerazione annuale e proforma rispettano tipo e serie del documento',()=>{
+  assert.equal(fatturaCorrisponde(pdf,{...fic,numero:'10'}),true);
+  assert.equal(fatturaCorrisponde({...pdf,tipo:'proforma'},{...fic,tipo:'proforma',numero:'10'}),true);
+  assert.equal(fatturaCorrisponde({...pdf,tipo:'proforma'},{...fic,numero:'10'}),false);
+  for (const numero of ['10/2025','10/B','100','']) {
+    assert.equal(fatturaCorrisponde(pdf,{...fic,numero}),false);
+  }
+  assert.equal(fatturaCorrisponde({...pdf,numero:'10/A/2026'},{...fic,numero:'10/A'}),true);
+  assert.equal(fatturaCorrisponde({...pdf,numero:'10/A/2026'},{...fic,numero:'10/B'}),false);
+});
