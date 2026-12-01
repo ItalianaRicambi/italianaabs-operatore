@@ -1,9 +1,47 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {normalizzaOriginaliK,pdfOriginaleK,improntaPdfOriginaleK} from './originaliKeplero.ts';
 const sessione='11111111-1111-4111-8111-111111111111';
 const base={id:101,session:sessione,timestamp:'2026-10-20 08:23:07.311628+00',content:'Ripariamo la nostra',type:'text',sender:'user',sender_type:null};
 const ora=Date.parse('2026-10-20T14:00:00Z');
+const emailNativa = {
+ ...base, type: 'email', whatsapp_message: null,
+ metadata: { email_account_id: '00000000-0000-4000-8000-000000000001', rfc_message_id: '<esempio@example.invalid>' },
+};
+
+test('conserva il corpo e l’impronta dell’email integrale, anche in una conversazione mista', () => {
+ const coda = '\n<p>Ultima riga &amp; accenti, “virgolette” e 🧪</p>';
+ const content = 'x'.repeat(128 * 1024 - Buffer.byteLength(coda)) + coda;
+ const mail = { ...emailNativa, id: 102, content };
+ const ricevuti = normalizzaOriginaliK(sessione, [base, mail], ora);
+ const originale = ricevuti.find(m => m.id === '102')!;
+ const attesa = createHash('sha256').update(JSON.stringify([sessione, '102', mail.timestamp, mail.sender, null, 'email', content])).digest('hex');
+ assert.equal(ricevuti.length, 2);
+ assert.equal(originale.testo, content);
+ assert.deepEqual(originale.originale, mail);
+ assert.equal(originale.impronta, attesa);
+ assert.equal(originale.candidato, false);
+ assert.throws(() => normalizzaOriginaliK(sessione, [{ ...mail, content: content + 'x' }], ora));
+ assert.throws(() => normalizzaOriginaliK(sessione, [base, {...mail, id: base.id}], ora));
+ assert.throws(() => normalizzaOriginaliK(sessione, [{...mail, session: 'altra'}], ora));
+});
+
+test('oltre il limite ordinario esige la provenienza email e applica il limite ai byte UTF-8', () => {
+ const content = 'x'.repeat(30001);
+ assert.equal(normalizzaOriginaliK(sessione, [{ ...base, content: 'x'.repeat(30000) }], ora).length, 1);
+ assert.equal(normalizzaOriginaliK(sessione, [{ ...emailNativa, content }], ora).length, 1);
+ assert.equal(normalizzaOriginaliK(sessione, [{ ...emailNativa, content: '🧪'.repeat(32768) }], ora).length, 1);
+ for (const messaggio of [
+   { ...base, content },
+   { ...emailNativa, type: 'file', content },
+   { ...emailNativa, sender: 'ignoto', content },
+   { ...emailNativa, metadata: { rfc_message_id: '<esempio@example.invalid>' }, content },
+   { ...emailNativa, metadata: { ...emailNativa.metadata, rfc_message_id: ' ' }, content },
+   { ...emailNativa, whatsapp_message: { status: 'delivered' }, content },
+   { ...emailNativa, content: '🧪'.repeat(32768) + 'x' },
+ ]) assert.throws(() => normalizzaOriginaliK(sessione, [messaggio], ora));
+});
 test('legge timestamp UTC originale e separa cliente, operatore e AI',()=>{
  const r=normalizzaOriginaliK(sessione,[base,{...base,id:2,sender:'assistant',sender_type:'user'},{...base,id:3,sender:'assistant'}],ora);
  assert.equal(r.find(m=>m.id==='101')?.data,'2026-10-20T08:23:07.311Z');
