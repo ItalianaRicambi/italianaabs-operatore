@@ -142,3 +142,10 @@ test("in un lotto misto vengono proposti soltanto i valori della foto del compon
     assert.deepEqual(payload.letture_ocr_originali, { testo_immagini: lettura });
   }
 });
+
+test("un referto diagnosi può richiedere informazioni tecniche mentre una contabile resta amministrativa", () => {
+  assert.equal(soloDatiNonTecnici({ testo_ocr: "DIAGNOSI|DTC:U1234" }), true);
+  assert.equal(soloDatiNonTecnici({ testo_ocr: "DIAGNOSI|DTC:U1234" }, true), false);
+  assert.equal(soloDatiNonTecnici({ testo_ocr: "CONTABILE|STATO:INOLTRATA" }, true), true);
+  assert.equal(soloDatiNonTecnici({ testo_ocr: ["COMPONENTE|9900000012", "TARGA|ZZ123QQ"] }, true), false);
+});
