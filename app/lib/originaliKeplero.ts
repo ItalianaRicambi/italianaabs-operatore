@@ -3,11 +3,25 @@ import type { MessaggioKeplero } from './kepleroMessages.ts';
 
 export type OriginaleK = { id:string; data:string; data_originale:string; direzione:'entrata'|'uscita'|'ignota'; tipo:string; testo:string; impronta:string; candidato:boolean; revoca:boolean; targa_pdf:string|null; sha256_pdf:string|null; originale:MessaggioKeplero };
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_BYTE_EMAIL = 128 * 1024;
+
+function corpoOriginaleValido(m: MessaggioKeplero): m is MessaggioKeplero & { content: string } {
+ if (typeof m.content !== 'string') return false;
+ if (m.content.length <= 30000) return true;
+ if (m.type !== 'email' || (m.sender !== 'user' && m.sender !== 'assistant') || m.whatsapp_message != null) return false;
+ if (!m.metadata || typeof m.metadata !== 'object' || Array.isArray(m.metadata)) return false;
+ const { email_account_id, rfc_message_id } = m.metadata as Record<string, unknown>;
+ return typeof email_account_id === 'string' && UUID.test(email_account_id)
+   && typeof rfc_message_id === 'string' && rfc_message_id.trim().length > 0
+   && (m.sender_type == null || typeof m.sender_type === 'string')
+   && Buffer.byteLength(m.content, 'utf8') <= MAX_BYTE_EMAIL;
+}
+
 export function normalizzaOriginaliK(sessione:string, messaggi:MessaggioKeplero[], adesso=Date.now()):OriginaleK[] {
  if(!UUID.test(sessione)||messaggi.length>5000)throw new Error('Conversazione non valida');
  const ids=new Set<string>();
  return messaggi.map((m):OriginaleK=>{
-  if(m.session!==sessione||!((typeof m.id==='number'&&Number.isSafeInteger(m.id)&&m.id>0)||(typeof m.id==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(m.id)))||typeof m.timestamp!=='string'||typeof m.content!=='string'||m.content.length>30000||typeof m.type!=='string')throw new Error('Originale non valido');
+  if(m.session!==sessione||!((typeof m.id==='number'&&Number.isSafeInteger(m.id)&&m.id>0)||(typeof m.id==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(m.id)))||typeof m.timestamp!=='string'||typeof m.type!=='string'||!corpoOriginaleValido(m))throw new Error('Originale non valido');
   const id=String(m.id);if(ids.has(id))throw new Error('Identificativo duplicato');ids.add(id);
   if(!/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d(?::?\d\d)?)$/.test(m.timestamp))throw new Error('Data non valida');
   const [anno,mese,giorno]=m.timestamp.slice(0,10).split('-').map(Number);
