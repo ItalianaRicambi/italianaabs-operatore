@@ -71,6 +71,7 @@ test("la rinuncia del cliente chiude ordine e fatturazione conservando il motivo
   const annullata = correggiCodaOperativa({
     ...richiesta, stato_commerciale: "chiuso", ordine_annullato_cliente_at: "2026-11-01T12:00:00Z",
   });
+  assert.equal(correggiCodaOperativa({ ...annullata, ordine_rifiutato_cliente: true }).coda, "ORDINE RIFIUTATO DAL CLIENTE");
   assert.equal(annullata.coda, "ORDINE ANNULLATO DAL CLIENTE");
   assert.equal(ordineConfermatoAperto(annullata), false);
   assert.equal(ordineDaCompletare(annullata), false);
