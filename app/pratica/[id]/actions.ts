@@ -245,7 +245,7 @@ export async function gestisciRinunciaOrdine(
   _stato: { messaggio: string }, formData: FormData
 ): Promise<{ messaggio: string }> {
   const comando = formData.get("comando");
-  if (comando !== "annulla" && comando !== "riapri") return { messaggio: "Comando non valido." };
+  if (comando !== "annulla" && comando !== "rifiuta" && comando !== "riapri") return { messaggio: "Comando non valido." };
   try {
     const operatore = await richiediOperatoreAttivo();
     const praticaId = uuidFlusso(formData.get("pratica_id"));

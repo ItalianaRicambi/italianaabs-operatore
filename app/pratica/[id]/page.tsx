@@ -97,6 +97,7 @@ type Pratica = {
   blocco_classificazione_operatore?: boolean | null;
   preventivo_inviato_at?: string | null;
   ordine_acquisito_at?: string | null;
+  ordine_rifiutato_cliente?: boolean;
   ordine_annullato_cliente_at?: string | null;
   data_fattura?: string | null;
   followup_previsto_at?: string | null;
@@ -508,6 +509,7 @@ function etichettaAzione(azione: string) {
     commerciale_dati_verificati: "Dati verificati / da preventivare",
     commerciale_preventivo_inviato: "Preventivo segnato come inviato",
     commerciale_ordine_acquisito: "Ordine segnato come acquisito",
+    ordine_rifiutato_cliente: "Ordine rifiutato dal cliente",
     ordine_annullato_cliente: "Ordine annullato dal cliente",
     riapertura_dopo_rinuncia_cliente: "Pratica riaperta dopo la rinuncia",
     commerciale_fatturata: "Pratica segnata come fatturata",
@@ -643,7 +645,7 @@ export default async function PraticaPage({
   const ultimaNotaOperatore = noteInterne[0] || null;
   const azioniStorico = storicoOperatore;
   const annullatoAt = pratica.ordine_annullato_cliente_at;
-  const statoCommerciale = annullatoAt ? "Ordine annullato dal cliente" : etichettaStato(pratica.stato_commerciale);
+  const statoCommerciale = pratica.ordine_rifiutato_cliente ? "Ordine rifiutato dal cliente" : annullatoAt ? "Ordine annullato dal cliente" : etichettaStato(pratica.stato_commerciale);
   const archivioMensile = String(navigazione.filtro || "").includes("mese_precedente");
   const ordineAnnullabile = pratica.tipo_flusso === "commerciale" && pratica.stato_commerciale === "ordine_acquisito"
     && pratica.stato_fatturazione !== "fatturato" && !pratica.data_fattura
@@ -847,7 +849,12 @@ export default async function PraticaPage({
           cerca={navigazione.cerca}
         />
 
-        <AvvisoResi pratica={pratica.id} veicolo={pratica.targa} /><AvvisoOrdine pratica={pratica} />
+        <AvvisoResi pratica={pratica.id} veicolo={pratica.targa} />
+        <AvvisoOrdine pratica={pratica}>
+          {!archivioMensile && ordineAnnullabile && !documentiAmministrativi.some(d => d.tipo_documento === "proforma") && (
+            <RinunciaOrdine rifiuto praticaId={pratica.id} acquisitoAt={pratica.ordine_acquisito_at} />
+          )}
+        </AvvisoOrdine>
         <header className="mb-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
             <div>
