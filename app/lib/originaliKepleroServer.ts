@@ -67,8 +67,10 @@ export async function recuperaOriginaliK(){
     await rpcOriginaliK('rivaluta_originali_k',{p_lease:lease,p_sessione:sessione});
     return {esito:'completato'};
    }catch(e){
-    const codice=e instanceof ErroreMessaggiKeplero?e.codice:`${fase}_${e instanceof ErroreRegistroK?e.codice:'fallita'}`;
-    console.warn('keplero_recupero_sessione',{sessione,fase,codice});
+    const codice=e instanceof ErroreMessaggiKeplero
+      ? (e.codice==='non_disponibile' && e.statoHttp ? `lettura_http_${e.statoHttp}` : e.codice)
+      : `${fase}_${e instanceof ErroreRegistroK?e.codice:'fallita'}`;
+    console.warn('keplero_recupero_sessione',{sessione,fase,codice,statoHttp:e instanceof ErroreMessaggiKeplero?e.statoHttp:undefined});
     await rpcOriginaliK('errore_originali_k',{p_lease:lease,p_sessione:sessione,p_errore:codice}).catch(()=>{});
     return {esito:'errore',codice};
    }
