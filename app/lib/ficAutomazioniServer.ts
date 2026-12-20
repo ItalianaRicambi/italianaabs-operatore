@@ -48,8 +48,12 @@ export async function verificaFattureChatFic() {
     try { bytes=await scaricaPdf(url); } catch { continue; } // Riprova gli errori temporanei di download.
     let pdf;
     try{
+      // The PDF reader can transfer the ArrayBuffer to its worker.
+      // Hash the original file before parsing to preserve its identity.
+      if (!bytes.byteLength) throw new Error('PDF vuoto');
+      const digest=createHash('sha256').update(bytes).digest('hex');
       pdf=await leggiDocumentoAmministrativoPdf(bytes,'',true);
-      m.sha256_pdf=createHash('sha256').update(bytes).digest('hex');
+      m.sha256_pdf=digest;
     }catch{
       await rpcFic('fic_esito_controllo_pdf',{p_sessione:sessione,p_messaggio:m.id,p_esito:'non_riconosciuto'});
       if(/fattura|pro.?forma/i.test(decodeURIComponent(url)))await rpcFic('fic_segnala_fattura_chat',{p_sessione:sessione,p_messaggio:m.id});
