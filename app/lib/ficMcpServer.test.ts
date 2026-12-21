@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { creaServerMcpFic } from './ficMcpServer.ts';
-import { ErroreFic, type creaClientFic } from './fattureInCloud.ts';
+import { ErroreFic } from './fattureInCloud.ts';
 
 test('anonymous discovery lists tools while every document call requires OAuth',async()=>{
   const challenge='Bearer resource_metadata="https://test.example/.well-known/oauth-protected-resource/mcp", scope="email"';
@@ -36,7 +36,7 @@ test('anonymous discovery lists tools while every document call requires OAuth',
 test('protocollo MCP: strumenti di sola lettura e errori espliciti',async()=>{
   let chiamate=0;
   const client={verifica:async()=>({id:'29153',nome:'test',partitaIva:'02439670031'}),
-    cerca:async()=>{chiamate++;throw new ErroreFic('autorizzazione');},leggi:async()=>{throw new ErroreFic('risposta');}} as ReturnType<typeof creaClientFic>;
+    cercaConDdt:async()=>{chiamate++;throw new ErroreFic('autorizzazione');},leggiConDdt:async()=>{throw new ErroreFic('risposta');}};
   async function rpc(method:string,params:unknown={}) {
     const server=creaServerMcpFic(client);
     const t=new WebStandardStreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});

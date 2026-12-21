@@ -3,14 +3,17 @@ export const TIPI_FIC = { invoice: 'Fatture', quote: 'Preventivi', order: 'Ordin
 export type TipoFic = keyof typeof TIPI_FIC;
 export type ConfigFic = { token: string; companyId: string; partitaIva: string };
 export type RicercaFic = { tipo: TipoFic; dal: string; al: string; cerca: string };
-export type DocumentoFic = {
-  id: number; tipo: TipoFic; data: string; numero: string; cliente: string;
+type TipoLettura = TipoFic | 'delivery_note';
+type Ddt = ReturnType<typeof leggiDdt>;
+export type DocumentoFic<T extends TipoLettura = TipoFic> = {
+  ddt?: Ddt;
+  id: number; tipo: T; data: string; numero: string; cliente: string;
   partitaIva: string; codiceFiscale: string; oggetto: string; note: string;
   importo: number | null; valuta: string;
   righe: { codice: string; nome: string; descrizione: string }[];
   pagamenti: { importo: number | null; scadenza: string; stato: string }[];
 };
-export type RisultatoFic = { documenti: DocumentoFic[]; esaminati: number; totale: number; completo: boolean; verificatoAlle: string };
+export type RisultatoFic<T extends TipoLettura = TipoFic> = { documenti: DocumentoFic<T>[]; esaminati: number; totale: number; completo: boolean; verificatoAlle: string };
 const ERRORI = {
   configurazione: 'Collegamento Fatture in Cloud da configurare sul server.',
   parametri: 'Seleziona un tipo valido e un intervallo di massimo 31 giorni. La ricerca può contenere fino a 100 caratteri.',
@@ -36,11 +39,16 @@ function dataValida(x: string): boolean {
 }
 function intero(x: unknown, minimo = 0): x is number { return Number.isSafeInteger(x) && (x as number) >= minimo; }
 export function validaRicercaFic(input: Record<string, unknown>): RicercaFic {
-  const tipo = input.tipo, dal = testo(input.dal), al = testo(input.al), cerca = input.cerca === undefined ? '' : input.cerca;
-  if (typeof tipo !== 'string' || !Object.hasOwn(TIPI_FIC, tipo) || !dataValida(dal) || !dataValida(al)
+  const tipo = input.tipo;
+  if (typeof tipo !== 'string' || !Object.hasOwn(TIPI_FIC, tipo)) throw new ErroreFic('parametri');
+  return { tipo: tipo as TipoFic, ...validaIntervallo(input) };
+}
+function validaIntervallo(input: Record<string, unknown>) {
+  const dal = testo(input.dal), al = testo(input.al), cerca = input.cerca === undefined ? '' : input.cerca;
+  if (!dataValida(dal) || !dataValida(al)
     || al < dal || Date.parse(al) - Date.parse(dal) > 30 * 86400000 || typeof cerca !== 'string'
     || cerca.length > 100 || /[\x00-\x1f]/.test(cerca)) throw new ErroreFic('parametri');
-  return { tipo: tipo as TipoFic, dal, al, cerca: cerca.trim() };
+  return { dal, al, cerca: cerca.trim() };
 }
 export function validaConfigFic(config: ConfigFic): ConfigFic {
   const token = config.token.trim();
@@ -50,24 +58,45 @@ export function validaConfigFic(config: ConfigFic): ConfigFic {
 }
 // La ricerca considera anche codici con punti, spazi e trattini (es. 10.0206-0410.4).
 function normalizza(x: string): string { return x.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
-export function corrispondeFic(d: DocumentoFic, ricerca: string): boolean {
+export function corrispondeFic(d: DocumentoFic<TipoLettura>, ricerca: string): boolean {
   if (!ricerca) return true;
   const q = normalizza(ricerca);
   if (!q) return false;
-  return [d.numero, d.cliente, d.partitaIva, d.codiceFiscale, d.oggetto, d.note,
+  return [d.numero, d.ddt?.numero ?? '', d.ddt?.luogoDestinazione ?? '', d.cliente, d.partitaIva, d.codiceFiscale, d.oggetto, d.note,
     ...d.righe.flatMap(r => [r.codice, r.nome, r.descrizione])].some(v => normalizza(v).includes(q));
 }
-function documento(x: unknown, tipo: TipoFic): DocumentoFic {
+// Il campo mancante o nullo non dimostra che la destinazione sia vuota.
+function leggiDdt(d: Oggetto, e: Oggetto) {
+  const autonomo = d.type === 'delivery_note';
+  if (!autonomo && d.delivery_note !== true) return null;
+  const numero = autonomo ? d.number : d.dn_number;
+  const data = testo(autonomo ? d.date : d.dn_date);
+  const luogo = typeof d.dn_ai_destination === 'string' ? d.dn_ai_destination.trim() : null;
+  return {
+    origine: autonomo ? 'autonomo' : 'allegato',
+    numero: intero(numero, 1) ? String(numero) : null, data: dataValida(data) ? data : null,
+    destinatario: testo(e.name),
+    indirizzoFiscale: { via: testo(e.address_street), cap: testo(e.address_postal_code),
+      comune: testo(e.address_city), provincia: testo(e.address_province), paese: testo(e.country) },
+    luogoDestinazione: luogo,
+    statoDestinazione: luogo === null ? 'non_disponibile' : luogo ? 'compilato' : 'vuoto',
+    colli: testo(d.dn_ai_packages_number), causale: testo(d.dn_ai_causal), vettore: testo(d.dn_ai_transporter),
+  };
+}
+function documento<T extends TipoLettura>(x: unknown, tipo: T, conDdt = false): DocumentoFic<T> {
   const d = oggetto(x), e = oggetto(d.entity);
   if (!intero(d.id, 1) || d.type !== tipo || !dataValida(testo(d.date)) || !testo(e.name)) throw new ErroreFic('risposta');
-  if (!(Array.isArray(d.items_list) || d.items_list === null) || !(Array.isArray(d.payments_list) || d.payments_list === null)) throw new ErroreFic('risposta');
+  const autonomo = tipo === 'delivery_note';
+  const pagamenti = autonomo ? [] : d.payments_list;
+  if (!(Array.isArray(d.items_list) || d.items_list === null) || !(Array.isArray(pagamenti) || pagamenti === null)) throw new ErroreFic('risposta');
   return {
+    ...(conDdt ? { ddt: leggiDdt(d, e) } : {}),
     id: d.id, tipo, data: testo(d.date), numero: `${d.number ?? ''}${testo(d.numeration)}`,
     cliente: testo(e.name), partitaIva: testo(e.vat_number), codiceFiscale: testo(e.tax_code),
     oggetto: [testo(d.subject), testo(d.visible_subject)].filter(Boolean).join(' · '), note: testo(d.notes),
-    importo: denaro(d.amount_gross), valuta: testo(oggetto(d.currency).id),
+    importo: autonomo ? null : denaro(d.amount_gross), valuta: autonomo ? '' : testo(oggetto(d.currency).id),
     righe: (d.items_list ?? []).map(v => { const r = oggetto(v); return { codice: testo(r.code), nome: testo(r.name), descrizione: testo(r.description) }; }),
-    pagamenti: (d.payments_list ?? []).map(v => { const p = oggetto(v); return { importo: denaro(p.amount), scadenza: testo(p.due_date), stato: testo(p.status) }; }),
+    pagamenti: (pagamenti ?? []).map(v => { const p = oggetto(v); return { importo: denaro(p.amount), scadenza: testo(p.due_date), stato: testo(p.status) }; }),
   };
 }
 export function creaClientFic(configInput: ConfigFic, richiedi: typeof fetch = fetch) {
@@ -127,39 +156,49 @@ export function creaClientFic(configInput: ConfigFic, richiedi: typeof fetch = f
       throw new ErroreFic('risposta'); // Mai classificare un cliente come nuovo da un elenco parziale.
     },
     async leggi(id: number): Promise<DocumentoFic> {
-      if (!intero(id, 1)) throw new ErroreFic('parametri');
-      const signal = AbortSignal.timeout(20000);
-      await verificaAzienda(signal);
-      const body = await get(`/c/${config.companyId}/issued_documents/${id}?fieldset=detailed`, signal);
-      const d = oggetto(body.data);
-      if (d.id !== id || typeof d.type !== 'string' || !Object.hasOwn(TIPI_FIC, d.type)) throw new ErroreFic('risposta');
-      return documento(d, d.type as TipoFic);
+      return leggi(id, false);
     },
-    async cerca(input: RicercaFic): Promise<RisultatoFic> {
-      const filtro = validaRicercaFic(input), signal = AbortSignal.timeout(45000);
-      await verificaAzienda(signal);
-      const righe: DocumentoFic[] = [], ids = new Set<number>();
-      let totale: number | null = null, ultimaPagina = 1;
-      for (let page = 1; page <= 10; page++) {
-        const params = new URLSearchParams({ type: filtro.tipo, fieldset: 'detailed', sort: '-date,-number',
-          per_page: '50', page: String(page), q: `date >= '${filtro.dal}' and date <= '${filtro.al}'` });
-        const body = await get(`/c/${config.companyId}/issued_documents?${params}`, signal);
-        if (!Array.isArray(body.data) || !intero(body.total) || !intero(body.last_page, 1)
-          || body.current_page !== page || body.data.length > 50 || (totale !== null && totale !== body.total)) throw new ErroreFic('risposta');
-        totale = body.total; ultimaPagina = body.last_page;
-        for (const r of body.data) {
-          const d = documento(r, filtro.tipo);
-          if (ids.has(d.id) || d.data < filtro.dal || d.data > filtro.al) throw new ErroreFic('risposta');
-          ids.add(d.id); righe.push(d);
-        }
-        if (page >= ultimaPagina) {
-          if (righe.length !== totale) throw new ErroreFic('risposta');
-          break;
-        }
-        if (body.data.length === 0) throw new ErroreFic('risposta');
-      }
-      return { documenti: righe.filter(d => corrispondeFic(d, filtro.cerca)), esaminati: righe.length,
-        totale: totale!, completo: ultimaPagina <= 10, verificatoAlle: new Date().toISOString() };
-    },
+    leggiConDdt: (id: number) => leggi(id, true),
+    cerca: (input: RicercaFic): Promise<RisultatoFic> => cerca(input, false),
+    cercaConDdt: (input: Omit<RicercaFic, 'tipo'> & { tipo: TipoLettura }) => cerca(input, true),
   };
+  async function leggi(id: number, conDdt: false): Promise<DocumentoFic>;
+  async function leggi(id: number, conDdt: true): Promise<DocumentoFic<TipoLettura>>;
+  async function leggi(id: number, conDdt: boolean): Promise<DocumentoFic<TipoLettura>> {
+    if (!intero(id, 1)) throw new ErroreFic('parametri');
+    const signal = AbortSignal.timeout(20000);
+    await verificaAzienda(signal);
+    const body = await get(`/c/${config.companyId}/issued_documents/${id}?fieldset=detailed`, signal);
+    const d = oggetto(body.data);
+    if (d.id !== id || typeof d.type !== 'string' || (!Object.hasOwn(TIPI_FIC, d.type) && !(conDdt && d.type === 'delivery_note'))) throw new ErroreFic('risposta');
+    return documento(d, d.type as TipoLettura, conDdt);
+  }
+  async function cerca<T extends TipoLettura>(input: Omit<RicercaFic, 'tipo'> & { tipo: T }, conDdt: boolean): Promise<RisultatoFic<T>> {
+    const tipo = input.tipo;
+    const filtro = conDdt && tipo === 'delivery_note' ? validaIntervallo(input) : validaRicercaFic(input);
+    const signal = AbortSignal.timeout(45000);
+    await verificaAzienda(signal);
+    const righe: DocumentoFic<T>[] = [], ids = new Set<number>();
+    let totale: number | null = null, ultimaPagina = 1;
+    for (let page = 1; page <= 10; page++) {
+      const params = new URLSearchParams({ type: tipo, fieldset: 'detailed', sort: '-date,-number',
+        per_page: '50', page: String(page), q: `date >= '${filtro.dal}' and date <= '${filtro.al}'` });
+      const body = await get(`/c/${config.companyId}/issued_documents?${params}`, signal);
+      if (!Array.isArray(body.data) || !intero(body.total) || !intero(body.last_page, 1)
+        || body.current_page !== page || body.data.length > 50 || (totale !== null && totale !== body.total)) throw new ErroreFic('risposta');
+      totale = body.total; ultimaPagina = body.last_page;
+      for (const r of body.data) {
+        const d = documento(r, tipo, conDdt);
+        if (ids.has(d.id) || d.data < filtro.dal || d.data > filtro.al) throw new ErroreFic('risposta');
+        ids.add(d.id); righe.push(d);
+      }
+      if (page >= ultimaPagina) {
+        if (righe.length !== totale) throw new ErroreFic('risposta');
+        break;
+      }
+      if (body.data.length === 0) throw new ErroreFic('risposta');
+    }
+    return { documenti: righe.filter(d => corrispondeFic(d, filtro.cerca)), esaminati: righe.length,
+      totale: totale!, completo: ultimaPagina <= 10, verificatoAlle: new Date().toISOString() };
+  }
 }

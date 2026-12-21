@@ -105,3 +105,29 @@ test('verifica restituisce solo identità aziendale e lista vuota valida è comp
   assert.deepEqual(await c.verifica(), { id: '29153', nome: 'Azienda di prova', partitaIva: '02439670031' });
   const r = await c.cerca(filtro); assert.equal(r.completo, true); assert.equal(r.totale, 0);
 });
+
+test('DDT allegato: distingue indirizzo fiscale, destinazione vuota e dato assente', async () => {
+  for (const [valore, stato] of [['Teramo','compilato'],['  ','vuoto'],[null,'non_disponibile'],[undefined,'non_disponibile']] as const) {
+    const data = { ...doc(), delivery_note:true, dn_number:12, dn_date:'2026-11-04', dn_ai_destination:valore,
+      entity:{...doc().entity,address_city:'Bellante'}, access_token:'non-propagare' };
+    const c = creaClientFic(config,async url => String(url).endsWith('/user/companies') ? aziende() :
+      String(url).includes('documents/1?') ? Response.json({data}) : pagina([data]));
+    const d = await c.leggiConDdt(1);
+    assert.equal(d.ddt?.statoDestinazione,stato);
+    assert.equal(d.ddt?.indirizzoFiscale.comune,'Bellante');
+    assert.equal(d.ddt?.numero,'12');
+    assert.equal(JSON.stringify(d).includes('non-propagare'),false);
+    assert.equal((await c.leggi(1)).ddt,undefined);
+    assert.equal((await c.cercaConDdt({...filtro,cerca:'Teramo'})).documenti.length,valore === 'Teramo' ? 1 : 0);
+  }
+});
+test('DDT autonomo disponibile solo nel percorso MCP e senza importi',async()=>{
+  const data = {...doc(),type:'delivery_note',currency:undefined,payments_list:undefined,dn_ai_destination:'Roma'};
+  const c = creaClientFic(config,async url => String(url).endsWith('/user/companies') ? aziende() :
+    String(url).includes('documents/1?') ? Response.json({data}) : pagina([data]));
+  await assert.rejects(c.leggi(1),errore('risposta'));
+  const d = await c.leggiConDdt(1);
+  assert.equal(d.ddt?.numero,'34');
+  assert.equal(d.importo,null);
+  assert.equal((await c.cercaConDdt({...filtro,tipo:'delivery_note'})).documenti[0].ddt?.origine,'autonomo');
+});
