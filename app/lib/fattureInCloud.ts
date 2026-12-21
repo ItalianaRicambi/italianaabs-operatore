@@ -65,20 +65,23 @@ export function corrispondeFic(d: DocumentoFic<TipoLettura>, ricerca: string): b
   return [d.numero, d.ddt?.numero ?? '', d.ddt?.luogoDestinazione ?? '', d.cliente, d.partitaIva, d.codiceFiscale, d.oggetto, d.note,
     ...d.righe.flatMap(r => [r.codice, r.nome, r.descrizione])].some(v => normalizza(v).includes(q));
 }
-// Il campo mancante o nullo non dimostra che la destinazione sia vuota.
+// Su DDT allegati completi FIC rappresenta il campo vuoto anche con null esplicito.
+// Se manca la chiave o il blocco DDT non è leggibile, serve l'anteprima.
 function leggiDdt(d: Oggetto, e: Oggetto) {
   const autonomo = d.type === 'delivery_note';
   if (!autonomo && d.delivery_note !== true) return null;
   const numero = autonomo ? d.number : d.dn_number;
   const data = testo(autonomo ? d.date : d.dn_date);
-  const luogo = typeof d.dn_ai_destination === 'string' ? d.dn_ai_destination.trim() : null;
+  const nulloEsplicito = !autonomo && intero(numero, 1) && dataValida(data) && !!testo(d.dn_ai_causal).trim()
+    && Object.hasOwn(d, 'dn_ai_destination') && d.dn_ai_destination === null;
+  const luogo = typeof d.dn_ai_destination === 'string' ? d.dn_ai_destination.trim() : nulloEsplicito ? '' : null;
   return {
     origine: autonomo ? 'autonomo' : 'allegato',
     numero: intero(numero, 1) ? String(numero) : null, data: dataValida(data) ? data : null,
     destinatario: testo(e.name),
     indirizzoFiscale: { via: testo(e.address_street), cap: testo(e.address_postal_code),
       comune: testo(e.address_city), provincia: testo(e.address_province), paese: testo(e.country) },
-    luogoDestinazione: luogo,
+    luogoDestinazione: luogo, nulloEsplicito,
     statoDestinazione: luogo === null ? 'non_disponibile' : luogo ? 'compilato' : 'vuoto',
     colli: testo(d.dn_ai_packages_number), causale: testo(d.dn_ai_causal), vettore: testo(d.dn_ai_transporter),
   };

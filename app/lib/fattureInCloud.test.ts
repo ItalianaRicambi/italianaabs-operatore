@@ -131,3 +131,13 @@ test('DDT autonomo disponibile solo nel percorso MCP e senza importi',async()=>{
   assert.equal(d.importo,null);
   assert.equal((await c.cercaConDdt({...filtro,tipo:'delivery_note'})).documenti[0].ddt?.origine,'autonomo');
 });
+
+test('DDT allegato completo: null esplicito con causale, mai confuso con chiave omessa', async () => {
+  for (const [valore, stato] of [[null, 'vuoto'], [undefined, 'non_disponibile'], [false, 'non_disponibile']] as const) {
+    const data = {...doc(),delivery_note:true,dn_number:15,dn_date:'2026-11-03',dn_ai_causal:'Reso Lavorato',dn_ai_destination:valore};
+    const c = creaClientFic(config,async url => String(url).endsWith('/user/companies') ? aziende() : Response.json({data}));
+    const d = await c.leggiConDdt(1);
+    assert.equal(d.ddt?.statoDestinazione,stato);
+    assert.equal(d.ddt?.nulloEsplicito,valore === null);
+  }
+});
